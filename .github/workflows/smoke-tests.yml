@@ -1,11 +1,16 @@
 name: Smoke tests
 
 # Post-deployment smoke test of the live Databus instances (deployment/smoke-test/README.md).
-# Run it by hand after every deployment; it also runs daily against staging.
-# The daily run skips production until it runs 2.2.0, which has the fixes some checks test
-# (search drops deleted resources, login redirects); then switch it to 'both'.
+# Upstream runs both live targets daily. Forks can opt in to scheduled live tests by
+# configuring both smoke environments and setting the repository variable SMOKE_TEST_SCHEDULED to true.
+# Manual runs require a configured environment for each selected target.
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/smoke-tests.yml'
+      - 'deployment/smoke-test/**'
   workflow_dispatch:
     inputs:
       environment:
@@ -20,7 +25,30 @@ permissions:
   contents: read
 
 jobs:
+  validate-runner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: deployment/smoke-test/package-lock.json
+
+      # The dev dependencies are only for the type check; the runner itself needs no install.
+      - name: Type check and unit tests of the runner
+        working-directory: deployment/smoke-test
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm test
+
   targets:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'schedule' &&
+      (github.repository == 'dbpedia/databus' || vars.SMOKE_TEST_SCHEDULED == 'true'))
     runs-on: ubuntu-latest
     outputs:
       list: ${{ steps.pick.outputs.list }}
@@ -36,7 +64,7 @@ jobs:
           esac
 
   smoke:
-    needs: targets
+    needs: [validate-runner, targets]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -55,16 +83,6 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '26'
-          cache: npm
-          cache-dependency-path: deployment/smoke-test/package-lock.json
-
-      # The dev dependencies are only for the type check; the runner itself needs no install.
-      - name: Type check and unit tests of the runner
-        working-directory: deployment/smoke-test
-        run: |
-          npm ci --no-audit --no-fund
-          npm run typecheck
-          npm test
 
       - name: Run smoke test
         env:
